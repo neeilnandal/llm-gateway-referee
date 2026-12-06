@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -t . -v
+
+  kubernetes-smoke-test:
+    needs: unit-tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the container image
+        run: docker build -t llm-gateway-referee:dev .
+      - name: Create a local Kubernetes cluster (kind)
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: ci
+      - name: Load the image and deploy
+        run: |
+          kind load docker-image llm-gateway-referee:dev --name ci
+          kubectl create namespace ai-platform
+          KEY="ci-$(openssl rand -hex 12)"
+          echo "::add-mask::$KEY"
+          echo "KEY=$KEY" >> "$GITHUB_ENV"
+          kubectl -n ai-platform create secret generic llm-gateway-keys \
+            --from-literal=GATEWAY_KEYS="payments:$KEY"
+          kubectl apply -f k8s/gateway.yaml
+          kubectl -n ai-platform rollout status deployment/llm-gateway --timeout=120s
+      - name: Smoke test through the Service
+        run: |
+          kubectl -n ai-platform port-forward svc/llm-gateway 8080:80 &
+          sleep 5
+          bash scripts/smoke_test.sh http://localhost:8080 "$KEY"
+      - name: Show gateway logs (JSON, no prompt text)
+        if: always()
+        run: kubectl -n ai-platform logs deployment/llm-gateway --tail=20

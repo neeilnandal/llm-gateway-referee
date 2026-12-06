@@ -1,0 +1,82 @@
+# Namespace, Deployment and Service for the gateway.
+# The API keys come from a Secret (see secret.example.yaml); they are never in this file or the image.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ai-platform
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llm-gateway
+  namespace: ai-platform
+  labels:
+    app: llm-gateway
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: llm-gateway
+  template:
+    metadata:
+      labels:
+        app: llm-gateway
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gateway
+          image: llm-gateway-referee:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+          env:
+            - name: BACKEND
+              value: echo
+            - name: RATE_CAPACITY
+              value: "5"
+            - name: RATE_REFILL_PER_SEC
+              value: "1"
+            - name: GATEWAY_KEYS
+              valueFrom:
+                secretKeyRef:
+                  name: llm-gateway-keys
+                  key: GATEWAY_KEYS
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: llm-gateway
+  namespace: ai-platform
+spec:
+  selector:
+    app: llm-gateway
+  ports:
+    - port: 80
+      targetPort: 8080
